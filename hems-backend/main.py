@@ -1,0 +1,272 @@
+"""HEMS hybrid dashboard backend.
+
+Serves the built React app (dist/) and the simulation API on a single port.
+API routes are declared BEFORE the StaticFiles mount so they take priority.
+"""
+
+import os
+from datetime import datetime, timedelta
+
+import pandas as pd
+from fastapi import FastAPI, Query
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+from data_config import (
+    DATE_DATASET_START, hh_role, hh_cluster, date_period,
+)
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except Exception:
+    pass
+
+app = FastAPI(title="HEMS Digital Twin")
+
+DATA_PATH = os.path.join(os.path.dirname(__file__), "data", "full_dataset.csv")
+HORIZON_STEPS = 32          # 16h forecast horizon at 30-min steps
+STEPS_PER_DAY = 48
+DT_HOURS = 0.5
+
+# Cache the dataset in memory on first load.
+_df: pd.DataFrame | None = None
+
+
+def get_df() -> pd.DataFrame:
+    """Load the Ausgrid dataset once. Columns: customer_id, dt, load, pv, price."""
+    global _df
+    if _df is None:
+        df = pd.read_csv(
+            DATA_PATH,
+            usecols=["customer_id", "dt", "load", "pv", "price"],
+            parse_dates=["dt"],
+        )
+        df["customer_id"] = pd.to_numeric(df["customer_id"], errors="coerce").astype("Int64")
+        df = df.dropna(subset=["customer_id"]).copy()
+        df["customer_id"] = df["customer_id"].astype(int)
+        _df = df
+    return _df
+
+
+# ── API routes (defined BEFORE the static mount) ──
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "timestamp": datetime.utcnow().isoformat()}
+
+
+@app.get("/household-range")
+async def household_range(id: int = Query(...)):
+    """Return the available date range for a given household."""
+    df = get_df()
+    hh = df[df["customer_id"] == id]
+    if hh.empty:
+        return {"min_date": DATE_DATASET_START, "max_date": DATE_DATASET_START}
+    return {
+        "min_date": hh["dt"].min().strftime("%Y-%m-%d"),
+        "max_date": hh["dt"].max().strftime("%Y-%m-%d"),
+        "role": hh_role(id),
+        "cluster": hh_cluster(id),
+    }
+
+
+class SimulateRequest(BaseModel):
+    household_id: int
+    start_date: str          # YYYY-MM-DD
+    n_days: int = 1          # 1–30
+    agent: str = "I-TD3"
+    seed: int = 1            # 1–5
+    error_type: str = "none"
+    error_pct: float = 0.0
+
+
+@app.post("/simulate")
+async def simulate(req: SimulateRequest):
+    df = get_df()
+
+    # ── 1. Filter household + take a window from start_date with forecast lookahead ──
+    start = pd.Timestamp(req.start_date)
+    hh = (
+        df[df["customer_id"] == req.household_id]
+        .sort_values("dt")
+        .reset_index(drop=True)
+    )
+    if hh.empty:
+        return {"error": f"No data found for household {req.household_id}"}
+
+    pos = hh["dt"].searchsorted(start, side="left")
+    window = hh.iloc[pos:].reset_index(drop=True)
+
+    max_episode = len(window) - (HORIZON_STEPS + 1)
+    if max_episode <= 0:
+        return {"error": f"Not enough data after {req.start_date} for household {req.household_id}"}
+
+    episode_len = min(req.n_days * STEPS_PER_DAY, max_episode)
+
+    # ── 2. Build env (correct forecast style for the agent) + load checkpoint ──
+    # Heavy imports (torch/tianshou) are deferred to here so /health and
+    # /household-range stay importable without the ML stack installed.
+    from agent_loader import build_sim_env, load_policy, get_action
+
+    try:
+        policy = load_policy(req.agent, req.seed)
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"Failed to load agent {req.agent} seed {req.seed}: {exc}"}
+
+    env = build_sim_env(
+        df=window,
+        agent=req.agent,
+        customer_id=req.household_id,
+        error_type=req.error_type,
+        error_pct=req.error_pct,
+        episode_len_steps=episode_len,
+    )
+    obs, _ = env.reset()
+
+    # ── 3. Run the rollout ──
+    soc_timeline, dispatch_timeline, tou_rates = [], [], []
+    load_timeline, pv_timeline = [], []
+    grid_costs, baseline_costs = [], []
+
+    for step_idx in range(episode_len):
+        action = get_action(policy, obs)
+        obs, reward, terminated, truncated, info = env.step(action)
+
+        soc_timeline.append(round(float(info["soc"]), 4))
+        # action_mapped_kw: + = charge, - = discharge
+        dispatch_timeline.append(round(float(info["action_mapped_kw"]), 3))
+        tou_rates.append(round(float(info["price"]), 4))
+        load_timeline.append(round(float(info["load_kw"]), 3))
+        pv_timeline.append(round(float(info["pv_kw"]), 3))
+        grid_costs.append(float(info["cost"]))
+
+        # No-battery baseline: pay for net import at the spot price, no battery.
+        net = float(info["load_kw"]) - float(info["pv_kw"])
+        baseline_costs.append(max(0.0, net) * float(info["price"]) * DT_HOURS)
+
+        if terminated or truncated:
+            break
+
+    # ── 4. Costs ──
+    n_steps = len(soc_timeline)
+    actual_days = max(n_steps / STEPS_PER_DAY, 1e-9)
+    annual_factor = 365.0 / actual_days
+
+    period_cost = round(sum(grid_costs), 4)
+    baseline_period = round(sum(baseline_costs), 4)
+    annual_cost = round(period_cost * annual_factor, 2)
+    baseline_annual = round(baseline_period * annual_factor, 2)
+    saving_pct = (
+        round((baseline_annual - annual_cost) / baseline_annual * 100, 2)
+        if baseline_annual > 0 else 0.0
+    )
+
+    return {
+        "household_id": req.household_id,
+        "household_role": hh_role(req.household_id),
+        "household_cluster": hh_cluster(req.household_id),
+        "start_date": req.start_date,
+        "n_days": req.n_days,
+        "period": date_period(req.start_date),
+        "agent": req.agent,
+        "seed": req.seed,
+        "error_type": req.error_type,
+        "error_pct": req.error_pct,
+        "n_steps": n_steps,
+        "period_cost": period_cost,
+        "annual_cost": annual_cost,
+        "baseline_annual": baseline_annual,
+        "saving_pct": saving_pct,
+        "soc_timeline": soc_timeline,
+        "dispatch_timeline": dispatch_timeline,
+        "tou_rates": tou_rates,
+        "load_timeline": load_timeline,
+        "pv_timeline": pv_timeline,
+    }
+
+
+class ExplainRequest(BaseModel):
+    household_id: int
+    household_role: str
+    period: str
+    agent: str
+    seed: int
+    annual_cost: float
+    saving_pct: float
+    error_type: str
+    error_pct: float
+    n_days: int
+    start_date: str
+
+
+EXPLAIN_SYSTEM = (
+    "You are an energy-systems research assistant explaining the result of a "
+    "home battery (HEMS) reinforcement-learning simulation to a researcher. "
+    "Be concise (3-5 sentences), precise, and grounded only in the numbers given. "
+    "Note caveats when the household is a train household or the date falls in the "
+    "train/validation period (results may be optimistic). Do not invent numbers."
+)
+
+
+def _fallback_stream(req: ExplainRequest):
+    msg = (
+        f"Household {req.household_id} ({req.household_role} set) simulated with "
+        f"{req.agent} seed {req.seed} over {req.n_days} day(s) from {req.start_date} "
+        f"({req.period} period): annualised cost AUD {req.annual_cost:.0f}, "
+        f"saving {req.saving_pct:.1f}% vs no-battery. "
+        f"Forecast error: {req.error_type} at {req.error_pct}%. "
+    )
+    if req.household_role == "train" or req.period in ("train", "val"):
+        msg += "Note: this configuration overlaps training/validation data, so the saving may be optimistic. "
+    msg += "(Set ANTHROPIC_API_KEY to enable a model-generated explanation.)"
+    for word in msg.split():
+        yield word + " "
+
+
+@app.post("/explain")
+async def explain(req: ExplainRequest):
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    model = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6")
+
+    if not api_key:
+        return StreamingResponse(_fallback_stream(req), media_type="text/plain")
+
+    user_msg = (
+        f"Simulation result:\n"
+        f"- Household: {req.household_id} ({req.household_role} set)\n"
+        f"- Agent: {req.agent}, seed {req.seed}\n"
+        f"- Window: {req.n_days} day(s) from {req.start_date} ({req.period} period)\n"
+        f"- Annualised cost: AUD {req.annual_cost:.0f}\n"
+        f"- Saving vs no-battery: {req.saving_pct:.1f}%\n"
+        f"- Forecast error injected: {req.error_type} at {req.error_pct}%\n"
+        f"Explain what this means for the researcher."
+    )
+
+    def generate():
+        try:
+            import anthropic
+            client = anthropic.Anthropic(api_key=api_key)
+            with client.messages.stream(
+                model=model,
+                max_tokens=400,
+                system=EXPLAIN_SYSTEM,
+                messages=[{"role": "user", "content": user_msg}],
+            ) as stream:
+                for text in stream.text_stream:
+                    yield text
+        except Exception as exc:  # noqa: BLE001
+            yield f"(explanation unavailable: {exc})"
+
+    return StreamingResponse(generate(), media_type="text/plain")
+
+
+# ── Serve the built React app (AFTER the API routes) ──
+_DIST = os.path.join(os.path.dirname(__file__), "dist")
+if os.path.isdir(_DIST):
+    app.mount("/", StaticFiles(directory=_DIST, html=True), name="static")
+else:
+    @app.get("/")
+    async def root():
+        return {"message": "Run 'npm run build' in hems-frontend to build the React app"}

@@ -1,0 +1,21 @@
+# Large data + model artifacts (keep out of git)
+# NOTE: small result CSVs err.csv / no_err.csv ARE committed (source for baked dashboard data)
+data/
+agent/
+
+# Python env / caches
+hems-backend/.venv/
+__pycache__/
+*.pyc
+.env
+
+# Node / build output
+node_modules/
+hems-backend/dist/
+hems-frontend/dist/
+
+# OS / editor
+.DS_Store
+
+# Local Claude Code settings (machine-specific)
+.claude/settings.local.json

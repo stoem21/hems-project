@@ -1,0 +1,140 @@
+# model_info.txt
+# Architecture and checkpoint reference for agent_loader.py
+# All values verified from: hems_env.py, train_interval2.py, train_helper.py,
+#                           test_samp_interval.py, test_samp_point.py
+# ─────────────────────────────────────────────────────────────────
+
+## Observation dimensions
+
+horizon_hours    = 16
+horizon_steps    = 32   (= horizon_hours / dt_hours = 16 / 0.5)
+dt_hours         = 0.5  (30-minute intervals)
+
+### Point-style agents (V-DDPG, V-SAC, V-TD3)
+obs_dim = 104
+breakdown:
+  4   base features:    [soc, price_norm, load_norm, pv_norm]
+  4   time features:    [sin_tod, cos_tod, sin_dow, cos_dow]
+                        (include_tod=True, include_dow=True, include_doy=False)
+  32  price forecast:   next 32 steps, normalized
+  32  pv forecast:      next 32 steps, point, normalized
+  32  load forecast:    next 32 steps, point, normalized
+
+### Interval-style agents (I-DDPG, I-SAC, I-TD3 only)
+obs_dim = 168
+breakdown:
+  4   base features:    [soc, price_norm, load_norm, pv_norm]
+  4   time features:    [sin_tod, cos_tod, sin_dow, cos_dow]
+  32  price forecast:   next 32 steps, normalized
+  64  pv forecast:      next 32 steps x 2 (interleaved [min0, max0, min1, max1, ...])
+                        interval_pct = 0.10  ->  min = value * 0.90, max = value * 1.10
+  64  load forecast:    next 32 steps x 2 (interleaved [min0, max0, min1, max1, ...])
+
+### Noise-style agents (N-DDPG, N-SAC, N-TD3)
+obs_dim = 104   <- same as point, NOT 168
+breakdown: identical to point style above
+Note: N-strategy uses point-style observations (style="point"). Gaussian noise is
+injected into forecast values DURING TRAINING only via ForecastErrorConfig.
+At inference time the obs structure is identical to V-strategy (point, obs_dim=104).
+The noise robustness comes from training exposure, not a different obs format.
+
+## Action space
+
+type   = continuous Box(shape=(1,), low=-1.0, high=1.0)
+act_dim = 1
+mapping:
+  action >= 0  →  charge at action * p_ch_max_kw  (= action * 4.6 kW)
+  action <  0  →  discharge at (-action) * p_dis_max_kw  (= -action * 4.6 kW)
+
+## Network architecture (same for all 9 agents)
+
+hidden_sizes = [256, 256]   (both actor and critic)
+
+Actor:
+  TD3 / DDPG  →  Net(obs_dim, hidden_sizes=[256,256]) + Actor(act_dim=1, max_action=1.0)
+  SAC         →  Net(obs_dim, hidden_sizes=[256,256]) + ActorProb(act_dim=1, max_action=1.0,
+                  unbounded=False)
+
+Critic (two critics for TD3/SAC, one for DDPG):
+  net   = Net(obs_dim + act_dim, hidden_sizes=[256,256])
+  value = Critic(net)   →  scalar output
+
+## Policy classes (Tianshou v1.2.0)
+
+TD3  agents  →  tianshou.policy.TD3Policy
+SAC  agents  →  tianshou.policy.SACPolicy
+DDPG agents  →  tianshou.policy.DDPGPolicy
+
+Common hyperparameters:
+  tau                = 0.005
+  gamma              = 0.99
+  exploration_noise  = GaussianNoise(sigma=0.1)   (TD3, DDPG only)
+  policy_noise       = 0.2                         (TD3 only)
+  noise_clip         = 0.5                         (TD3 only)
+  update_actor_freq  = 2                           (TD3 only)
+
+SAC alpha: auto-tuned  (target_entropy = -act_dim = -1.0)
+
+## Checkpoint format
+
+Saved with torch.save(ckpt, path) where ckpt is a dict:
+  {
+    "epoch":       int,
+    "env_step":    int,
+    "best_eval":   float,
+    "policy":      policy.state_dict(),     ← use this key
+    "actor_optim": actor_optim.state_dict(),
+    "critic_optim":critic_optim.state_dict(),
+  }
+
+Load pattern (from test_samp_interval.py / test_samp_point.py):
+  loaded     = torch.load(path, map_location="cpu")
+  state_dict = loaded["policy"]                     ← NOT the full loaded dict
+  policy, _  = build_policy(dummy_env, alg, device="cpu")
+  policy.load_state_dict(state_dict)
+  policy.eval()
+
+## Checkpoint filename convention
+
+File name format:  {strategy}-{algo}-{seed}.pt
+Examples:
+  i-td3-1.pt   ->  Interval TD3,  seed 1  (obs_dim=168)
+  i-td3-2.pt   ->  Interval TD3,  seed 2  (obs_dim=168)
+  v-td3-1.pt   ->  Vanilla  TD3,  seed 1  (obs_dim=104)
+  n-sac-3.pt   ->  Noise    SAC,  seed 3  (obs_dim=104)
+
+Strategy -> obs_dim mapping:
+  v-*  ->  104  (point style)
+  i-*  ->  168  (interval style)
+  n-*  ->  104  (point style -- noise injected during training only, obs format same as vanilla)
+
+## Battery specification (same for all agents)
+
+capacity_kwh  = 13.5
+p_ch_max_kw   = 4.6
+p_dis_max_kw  = 4.6
+eta_ch        = 1.0   (efficiency = 1, as per thesis R2+R3 constraints)
+eta_dis       = 1.0
+soc_min       = 0.10
+soc_max       = 0.90
+
+## Data columns expected by HEMSEnv
+
+df must have: customer_id, dt, load, pv, price
+Note: Ausgrid CSV uses load(kw) and pv(kw) — rename before passing to env:
+  df = df.rename(columns={'load(kw)': 'load', 'pv(kw)': 'pv', 'customer_id': 'customer_id', 'dt': 'dt'})
+
+## Test data slicing
+
+Test period starts at row index 35088 per customer:
+  cdf = full_df[full_df['customer_id'] == cid]
+  test_df = cdf.iloc[35088:].reset_index(drop=True)
+  35088 rows = 2.001 years × 365.25 days × 48 steps/day
+  This skips the train (1.5y) + val (0.5y) = 2.0 years, leaving the test period.
+  Matches DATE_TEST_START = '2012-07-01' in data_config.py.
+
+## Episode length used at test time
+
+episode_len_steps = len(test_df) - (horizon_steps + 1)
+                  = len(test_df) - 33
+(Runs the full test period as one episode, no random start, start_index=0)

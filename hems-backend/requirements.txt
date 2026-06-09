@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+torch
+tianshou==1.2.0
+gymnasium
+numpy
+pandas
+anthropic
+python-dotenv
