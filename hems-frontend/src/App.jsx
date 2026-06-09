@@ -11,7 +11,7 @@ const TABS = [
   { id: 'household', label: 'Household',     Component: HouseholdDrilldown },
   { id: 'clusters',  label: 'Clusters',      Component: ClusterAnalysis },
   { id: 'robust',    label: 'Robustness',    Component: RobustnessHeatmap },
-  { id: 'twin',      label: 'Digital Twin',  Component: DigitalTwin },
+  { id: 'twin',      label: 'Simulation',    Component: DigitalTwin },
 ]
 
 export default function App() {

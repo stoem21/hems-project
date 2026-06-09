@@ -183,7 +183,7 @@ export default function DigitalTwin() {
   if (!online) {
     return (
       <div className="page">
-        <h2>Digital Twin <span className="status-offline">● Backend offline</span></h2>
+        <h2>Simulation <span className="status-offline">● Backend offline</span></h2>
         <div className="card">
           <p>The simulation backend is not reachable. Start it locally, then this page will reconnect automatically.</p>
           <div className="code-block">
@@ -198,7 +198,7 @@ export default function DigitalTwin() {
   return (
     <div className="page">
       <h2>
-        Digital Twin{' '}
+        Simulation{' '}
         <span className="status-online" style={{ fontSize: '0.85rem' }}>● Backend online</span>
       </h2>
       <p className="subtitle">Run a live battery-dispatch simulation against a trained agent checkpoint.</p>

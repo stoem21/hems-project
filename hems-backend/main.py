@@ -4,11 +4,13 @@ Serves the built React app (dist/) and the simulation API on a single port.
 API routes are declared BEFORE the StaticFiles mount so they take priority.
 """
 
+import logging
 import os
+import time
 from datetime import datetime, timedelta
 
 import pandas as pd
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Query, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -16,6 +18,14 @@ from pydantic import BaseModel
 from data_config import (
     DATE_DATASET_START, hh_role, hh_cluster, date_period,
 )
+
+# Configure logging once. Prefer `logger.info(...)` over print() — it shows in the
+# uvicorn terminal with timestamps and respects --log-level / redirect to a file.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
+logger = logging.getLogger("hems")
 
 try:
     from dotenv import load_dotenv
@@ -25,6 +35,19 @@ except Exception:
 
 app = FastAPI(title="HEMS Digital Twin")
 
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    """Log every API request: method, path, status code and duration."""
+    t0 = time.perf_counter()
+    logger.info("→ %s %s", request.method, request.url.path)
+    response = await call_next(request)
+    dt_ms = (time.perf_counter() - t0) * 1000
+    logger.info("← %s %s %s (%.1f ms)", request.method, request.url.path,
+                response.status_code, dt_ms)
+    return response
+
+
 DATA_PATH = os.path.join(os.path.dirname(__file__), "data", "full_dataset.csv")
 HORIZON_STEPS = 32          # 16h forecast horizon at 30-min steps
 STEPS_PER_DAY = 48
@@ -32,6 +55,7 @@ DT_HOURS = 0.5
 
 # Cache the dataset in memory on first load.
 _df: pd.DataFrame | None = None
+logger.info("backend initialised")
 
 
 def get_df() -> pd.DataFrame:
@@ -136,6 +160,7 @@ async def simulate(req: SimulateRequest):
 
         soc_timeline.append(round(float(info["soc"]), 4))
         # action_mapped_kw: + = charge, - = discharge
+        logger.debug("step %d info=%s", step_idx, info)
         dispatch_timeline.append(round(float(info["action_mapped_kw"]), 3))
         tou_rates.append(round(float(info["price"]), 4))
         load_timeline.append(round(float(info["load_kw"]), 3))
