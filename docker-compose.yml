@@ -1,0 +1,47 @@
+services:
+
+  # ── HEMS API + React dashboard ───────────────────────────────────────────
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      # Dataset is too large to bake into the image — mount read-only at runtime
+      - ./data:/app/data:ro
+      # MLflow run artifacts written by the backend (optional)
+      - mlruns:/app/mlruns
+    environment:
+      # Optional: point the backend at the MLflow tracking server
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      # Optional: enable the /explain streaming endpoint
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── MLflow tracking server ────────────────────────────────────────────────
+  # Reuses the same image (mlflow is already installed in requirements-lock.txt)
+  # with a different entrypoint. Persists run data in the mlruns named volume.
+  mlflow:
+    build: .
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlruns:/app/mlruns
+    command: >
+      mlflow server
+      --host 0.0.0.0
+      --port 5000
+      --backend-store-uri /app/mlruns
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+
+volumes:
+  # Named volume so MLflow run data survives container restarts
+  mlruns:

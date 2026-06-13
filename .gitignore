@@ -2,6 +2,8 @@
 # NOTE: small result CSVs err.csv / no_err.csv ARE committed (source for baked dashboard data)
 data/
 agent/
+mlruns/
+checkpoints_*/
 
 # Python env / caches
 hems-backend/.venv/

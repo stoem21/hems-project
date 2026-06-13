@@ -1,0 +1,37 @@
+# ── Large data files (mounted as a volume at runtime) ──────────────────────
+data/
+
+# ── Python bytecode and caches ──────────────────────────────────────────────
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/*.pyd
+
+# ── Virtual environments (macOS binaries, not usable in Linux containers) ───
+hems-backend/.venv/
+
+# ── Node modules (reinstalled inside the frontend builder stage) ─────────────
+hems-frontend/node_modules/
+
+# ── Frontend build output (rebuilt inside Docker) ───────────────────────────
+hems-backend/dist/
+
+# ── MLflow run data (mounted as a named volume) ─────────────────────────────
+mlruns/
+
+# ── Training artefacts (not needed for serving) ──────────────────────────────
+checkpoints_*/
+err.csv
+no_err.csv
+
+# ── Secrets (passed as environment variables, never baked into the image) ────
+.env
+hems-backend/.env
+
+# ── Git metadata ─────────────────────────────────────────────────────────────
+.git/
+.gitignore
+
+# ── macOS artefacts ──────────────────────────────────────────────────────────
+.DS_Store
+**/.DS_Store
