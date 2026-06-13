@@ -33,16 +33,18 @@ from hems_env import (
 
 _AGENTS_DIR = os.path.join(os.path.dirname(__file__), "agents")
 
-# I-* uses interval style (obs_dim 168); V-* and N-* use point style (obs_dim 104).
+# Style map: I-* → interval, N-*/V-* → point, R-* → none (no forecast in obs)
 AGENT_STYLE_MAP = {
     "I-TD3": "interval", "I-SAC": "interval", "I-DDPG": "interval",
     "N-TD3": "point",    "N-SAC": "point",    "N-DDPG": "point",
     "V-TD3": "point",    "V-SAC": "point",    "V-DDPG": "point",
+    "R-TD3": "none",     "R-SAC": "none",     "R-DDPG": "none",
 }
 AGENT_ALG_MAP = {
     "I-TD3": "TD3", "I-SAC": "SAC", "I-DDPG": "DDPG",
     "N-TD3": "TD3", "N-SAC": "SAC", "N-DDPG": "DDPG",
     "V-TD3": "TD3", "V-SAC": "SAC", "V-DDPG": "DDPG",
+    "R-TD3": "TD3", "R-SAC": "SAC", "R-DDPG": "DDPG",
 }
 
 # UI error label -> (env error_type, bias_sign, drift_sign)  [from test_samp_interval.py]
@@ -69,6 +71,12 @@ def _battery() -> BatterySpec:
 
 
 def _forecast_cfg(style: str) -> ForecastConfig:
+    if style == "none":
+        return ForecastConfig(
+            enabled=False, horizon_hours=0,
+            include_pv=False, include_load=False, include_price=False,
+            style="point", interval_pct=0,
+        )
     return ForecastConfig(
         enabled=True, horizon_hours=HORIZON_HOURS,
         include_pv=True, include_load=True, include_price=True,
@@ -89,6 +97,10 @@ def build_sim_env(df: pd.DataFrame, agent: str, customer_id: int,
     `df` must contain columns: customer_id, dt, load, pv, price.
     """
     style = AGENT_STYLE_MAP[agent]
+    # R-* agents observe no forecasts — error injection is meaningless; always disable.
+    if style == "none":
+        error_type = "none"
+        error_pct = 0.0
     enabled = error_type not in (None, "none", "")
     if enabled:
         etype, bsign, dsign = ERROR_VARIANT_MAP[error_type]
@@ -103,7 +115,7 @@ def build_sim_env(df: pd.DataFrame, agent: str, customer_id: int,
     )
 
     if episode_len_steps is None:
-        episode_len_steps = len(df) - (HORIZON_STEPS + 1)
+        episode_len_steps = len(df) - 1 if style == "none" else len(df) - (HORIZON_STEPS + 1)
 
     return HEMSEnv(
         df=df,
@@ -219,8 +231,54 @@ def _torch_load(path: str):
         return torch.load(path, map_location="cpu")
 
 
+def _load_from_registry(agent: str, alg: str, seed: int) -> dict | None:
+    """Download a registered model from MLflow, matching on the seed tag.
+
+    Search order:
+      1. Latest version whose tag ``seed`` equals the requested seed.
+      2. Overall latest version (fallback when no seed-tagged version exists yet).
+
+    Called only when MLFLOW_TRACKING_URI is set. Returns None on any failure
+    so the caller can fall back to local .pt files.
+
+    Model names use the agent prefix (I/N/V/R) to avoid collisions between
+    N-* and V-* which share the same forecast style but are distinct agents.
+    """
+    try:
+        import mlflow
+        from mlflow.tracking import MlflowClient
+
+        prefix = agent.split("-")[0]          # "I", "N", "V", or "R"
+        model_name = f"hems-{prefix}-{alg}"  # e.g. hems-N-TD3
+        client = MlflowClient()
+
+        # Try to find a version tagged with this exact seed
+        versions = client.search_model_versions(
+            f"name='{model_name}' and tags.seed='{seed}'"
+        )
+        if versions:
+            # Prefer the highest version number among seed matches
+            best = max(versions, key=lambda v: int(v.version))
+            uri = f"models:/{model_name}/{best.version}"
+        else:
+            # Fall back to the overall latest version
+            uri = f"models:/{model_name}/latest"
+
+        local_path = mlflow.artifacts.download_artifacts(uri)
+        ckpt_file = os.path.join(local_path, "best.pt") if os.path.isdir(local_path) else local_path
+        if os.path.exists(ckpt_file):
+            return _torch_load(ckpt_file)
+    except Exception:
+        pass
+    return None
+
+
 def load_policy(agent: str, seed: int):
-    """Load and cache a policy from its checkpoint. Returns a Tianshou policy."""
+    """Load and cache a policy.
+
+    Tries the MLflow model registry first when MLFLOW_TRACKING_URI is set
+    (matching on the seed tag), then falls back to the local agents/ directory.
+    """
     key = f"{agent}-{seed}"
     if key in _policy_cache:
         return _policy_cache[key]
@@ -228,17 +286,22 @@ def load_policy(agent: str, seed: int):
     if agent not in AGENT_ALG_MAP:
         raise ValueError(f"Unknown agent '{agent}'. Valid: {sorted(AGENT_ALG_MAP)}")
 
-    path = os.path.join(_AGENTS_DIR, f"{agent}-{seed}.pt")
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"Checkpoint not found: {path}")
-
     style = AGENT_STYLE_MAP[agent]
     alg = AGENT_ALG_MAP[agent]
 
     dummy_env = _build_dummy_env(style)
     policy = _build_policy(dummy_env, alg, device="cpu")
 
-    loaded = _torch_load(path)
+    loaded = None
+    if os.environ.get("MLFLOW_TRACKING_URI"):
+        loaded = _load_from_registry(agent, alg, seed)
+
+    if loaded is None:
+        path = os.path.join(_AGENTS_DIR, f"{agent}-{seed}.pt")
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"Checkpoint not found: {path}")
+        loaded = _torch_load(path)
+
     state_dict = loaded["policy"] if isinstance(loaded, dict) and "policy" in loaded else loaded
     policy.load_state_dict(state_dict)
     policy.eval()
