@@ -1,88 +1,293 @@
-# HEMS Dashboard
+# HEMS RL Dashboard
 
-A hybrid Home Energy Management System (HEMS) research dashboard. A Vite + React
-frontend (recharts) is served by a FastAPI backend that also exposes a live
-battery-dispatch simulation API. Everything runs on one port (8000) and is
-exposed publicly via a single Cloudflare Tunnel.
+> Reinforcement-learning agents for home battery dispatch — trained, evaluated, and served end-to-end.
+
+A research dashboard for a **Home Energy Management System (HEMS)** trained on real Australian household solar + load data (Ausgrid, 30-min intervals, 300 households). Four families of RL agents (12 agents × 5 seeds = 60 checkpoints) are compared on annual electricity cost savings against a no-battery baseline. A live simulation tab lets you run any agent against any household and date window and see the battery dispatch, SoC trace, and TOU cost breakdown in real time.
+
+---
+
+## Problem
+
+Australian households with rooftop solar and a home battery still pay significant grid import costs because naive charge/discharge rules ignore time-of-use (TOU) pricing and forecast uncertainty. This project trains TD3, SAC, and DDPG agents with different forecast information levels and measures whether richer forecasts actually improve real-world robustness.
+
+---
+
+## Agent variants
+
+| Prefix | Observation | Trained with |
+|--------|-------------|--------------|
+| **I-*** | Interval forecasts (PV, load, price — low/high bounds) | Noise injection |
+| **N-*** | Point forecasts | Gaussian noise during training |
+| **V-*** | Point forecasts | No noise (vanilla) |
+| **R-*** | No forecasts | Reactive only — no future information |
+
+Each variant × {TD3, SAC, DDPG} × 5 seeds = **60 checkpoints** total.
+The Robustness tab shows how each agent degrades under bias, drift, and noise forecast errors.
+
+---
+
+## Architecture
+
+```
+Ausgrid CSV (962 MB)
+        │
+        ▼
+  train.py ──► MLflow experiment tracking
+        │             │
+        │      model registry (hems-{variant}-{alg})
+        │             │
+        └─────────────▼
+              FastAPI backend  (:8000)
+              ├── /simulate    ← loads checkpoint, runs rollout
+              ├── /explain     ← streams LLM summary (Claude)
+              ├── /health
+              └── /household-range
+                      │
+                      ▼
+              React + Recharts dashboard
+              ├── Overview tab      (aggregate results)
+              ├── Household tab     (per-household cost curves)
+              ├── Cluster tab       (radar chart by cluster)
+              ├── Robustness tab    (heatmap under forecast errors)
+              └── Simulation tab    (live rollout — calls backend)
+```
+
+---
+
+## Quick start (Docker)
+
+**Requirements:** Docker Desktop, the Ausgrid dataset at `data/full_dataset.csv`.
+
+```bash
+# First time — build the image and start both services
+docker compose up --build
+
+# After that — start without rebuilding (much faster)
+docker compose up
+
+# Run in the background
+docker compose up -d
+
+# Stop
+docker compose down
+```
+
+| Service | URL |
+|---------|-----|
+| Dashboard + API | http://localhost:8000 |
+| MLflow tracking UI | http://localhost:5000 |
+
+The dataset is mounted as a read-only volume — it is never baked into the image.
+Agent checkpoints are copied into the image at build time (`agent/*.pt`).
+
+---
+
+## Data preprocessing
+
+The raw Ausgrid download is three annual CSV files in **wide format** (one row per customer × date × consumption category, 48 time-of-day columns).  `data-preprocess/preprocess.py` converts them to the normalised long format:
+
+```bash
+cd data-preprocess
+pip install pandas numpy            # one-time
+python preprocess.py                # writes ../data/full_dataset.csv
+```
+
+Or call the function directly from Python:
+
+```python
+from preprocess import build_full_dataset
+df = build_full_dataset(
+    raw_paths=["ausgrid/2010-2011 Solar home electricity data.csv", ...],
+    output_path="../data/full_dataset.csv",
+)
+```
+
+What the script does:
+- **load** = sum of `GC` (general consumption) + `CL` (controlled load) rows per customer × time step
+- **pv** = `GG` (gross solar generation) rows
+- **price** = 3-tier NSW residential TOU tariff computed from time of day: off-peak 0.2332 AUD/kWh (10:30–14:00), peak 0.4957 (15:30–21:00), shoulder 0.3276 (all other times)
+- Wide → long reshape: 48 half-hour columns become individual rows with `dt` = interval start timestamp
+
+After building the dataset, run `data-preprocess/data_preprocess.ipynb` to cluster the 200 training households and regenerate `test_clus_full.json` (household → cluster assignments used by `data_config.py`).
+
+---
+
+### Dataset format — `data/full_dataset.csv`
+
+Source: [Ausgrid Solar Home Electricity Data](https://www.ausgrid.com.au/Industry/Our-Research/Data-to-share/Solar-home-electricity-data) — 300 households, 3 years (2010-07-01 → 2013-06-30), 30-minute intervals.
+
+| Column | Type | Unit | Description |
+|--------|------|------|-------------|
+| `customer_id` | int | — | Household identifier (1–300) |
+| `dt` | datetime | — | Interval start timestamp (`YYYY-MM-DD HH:MM:SS`) |
+| `load` | float | kW | Average household electricity demand over the 30-min step |
+| `pv` | float | kW | Average rooftop solar generation over the 30-min step |
+| `price` | float | AUD/kWh | Time-of-use electricity import tariff |
+
+**Sample rows:**
+
+```
+customer_id,dt,load,pv,price
+1,2010-07-01 00:00:00,3.106,0.000,0.3276   ← winter midnight, no solar
+1,2011-01-15 12:00:00,0.440,1.888,0.2332   ← summer noon, solar > load
+1,2011-01-15 13:00:00,0.308,3.038,0.2332   ← solar peak (~3 kW)
+1,2011-01-15 18:00:00,1.620,0.000,0.4957   ← evening peak, no solar, high tariff
+```
+
+**Key statistics:**
+
+| | Value |
+|-|-------|
+| Households | 300 |
+| Total rows | ~15.8 million |
+| Date range | 2010-07-01 → 2013-06-30 (3 years) |
+| Step size | 30 minutes (48 steps/day) |
+| Load range | 0 – 15.6 kW |
+| PV range | 0 – 8.8 kW |
+| Price range | 0.23 – 0.50 AUD/kWh |
+
+> **Note:** The raw CSV contains two leading index columns that the backend drops automatically via `usecols`. You do not need to pre-process the file.
+
+Optional — enable AI-generated simulation explanations:
+```bash
+echo 'ANTHROPIC_API_KEY=sk-ant-...' >> .env
+docker compose up --build
+```
+
+---
+
+## Project structure
 
 ```
 hems-project/
-├── hems-frontend/      Vite + React app (built into hems-backend/dist)
-├── hems-backend/       FastAPI: /health /household-range /simulate /explain + static dist/
-│   ├── main.py
-│   ├── data_config.py
-│   ├── agent_loader.py     checkpoint loading + inference (Tianshou v1.2.0)
-│   ├── hems_env.py         Gymnasium environment
-│   ├── agents/  -> ../agent       45 forecast-aware checkpoints ({AGENT}-{seed}.pt)
-│   ├── data/    -> ../data        full_dataset.csv (Ausgrid, 30-min intervals)
-│   └── dist/               built React app (created by `npm run build`)
-├── setup_tunnel.sh
-└── README.md
+├── Dockerfile                   multi-stage build (Node → Python)
+├── docker-compose.yml           api + mlflow services
+├── .github/workflows/ci.yml     GitHub Actions CI pipeline
+├── requirements-test.txt        light deps for CI tests (no torch)
+├── ruff.toml                    Python linter config
+│
+├── hems-frontend/               Vite + React dashboard
+│   └── src/
+│       ├── components/          Overview, Household, Cluster, Robustness, Simulation
+│       └── data/dashboardData.js  baked-in chart data (no CSV at runtime)
+│
+├── hems-backend/
+│   ├── main.py                  FastAPI app + API routes
+│   ├── agent_loader.py          checkpoint loading + inference (Tianshou 1.2.0)
+│   ├── hems_env.py              Gymnasium environment
+│   ├── data_config.py           household splits + date constants
+│   ├── requirements.txt         loose deps (development)
+│   └── requirements-lock.txt   pinned deps from pip freeze (Docker)
+│
+├── train.py                     unified training script (all variants + algorithms)
+├── train_helper.py              shared utilities: env builder, policy factory, samplers
+├── test.py                      evaluation script (error sweep, MLflow logging)
+├── register_existing_checkpoints.py  one-time migration: register .pt files to MLflow
+│
+├── agent/                       60 checkpoints: {VARIANT}-{ALG}-{SEED}.pt
+├── data/                        full_dataset.csv (Ausgrid — not in repo, volume mount)
+├── data-preprocess/
+│   ├── preprocess.py            build_full_dataset() — raw Ausgrid → full_dataset.csv
+│   ├── data_preprocess.ipynb    customer clustering (KMeans/GMM/Birch/Agglomerative)
+│   └── ausgrid/                 raw annual CSVs (not in repo — download from Ausgrid)
+└── tests/                       pytest test suite (21 tests, no dataset needed)
+    ├── test_api.py
+    ├── test_data_config.py
+    └── test_env_basic.py
 ```
 
-> Node note: the frontend build needs Node 18+. This machine has it via nvm
-> (`nvm use 22`). The system default `node` is v16, which Vite will reject.
+---
 
-## First-time setup
+## CI / CD
 
-### 1. Build the frontend
+Every push and pull request runs three jobs in parallel:
+
+| Job | What it checks | Time |
+|-----|----------------|------|
+| `lint` | `ruff check` on all Python files | ~30 s |
+| `frontend-build` | `npm ci && npm run build` | ~2 min |
+| `backend-test` | 21 pytest tests (no torch needed) | ~3 min |
+
+On **push to main** only, a fourth job runs:
+
+| Job | What it checks | Time |
+|-----|----------------|------|
+| `docker-build` | Full multi-stage image build with layer cache | ~2 min (cached) |
+
+Tests run without the 962 MB dataset or torch by using a synthetic 200-row DataFrame for the environment tests and FastAPI `TestClient` for the API tests.
+
+---
+
+## MLflow model registry
+
+Training registers every checkpoint under `hems-{variant}-{alg}` (e.g. `hems-N-TD3`) and tags each version with `seed`, `horizon_hours`, `reward_mode`, and `run_dt`.
+
 ```bash
-cd hems-frontend
-nvm use 22          # or any Node >= 18
-npm install
-npm run build       # outputs to ../hems-backend/dist/
+# Train a new agent (registers automatically)
+python train.py \
+  --data_path data/full_dataset.csv \
+  --clusters clusters.json \
+  --forecast_style point \
+  --alg TD3 \
+  --seed 1
+
+# Register the 60 existing checkpoints (one-time migration)
+python register_existing_checkpoints.py
+
+# Browse the registry
+mlflow ui --backend-store-uri mlruns/   # http://localhost:5000
 ```
 
-### 2. Install Python dependencies
+The backend loads checkpoints from the registry when `MLFLOW_TRACKING_URI` is set,
+falling back to local `agent/*.pt` files otherwise.
+
+---
+
+## Local development (without Docker)
+
+### Python backend
 ```bash
 cd hems-backend
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+uvicorn main:app --reload --port 8000
 ```
 
-### 3. (Optional) enable model-generated explanations
-The `/explain` endpoint streams a natural-language summary of each simulation.
-Without a key it returns a deterministic fallback summary.
+### React frontend (hot reload)
 ```bash
-echo 'ANTHROPIC_API_KEY=sk-ant-...' > hems-backend/.env
-# optional: ANTHROPIC_MODEL=claude-sonnet-4-6   (default)
+cd hems-frontend
+nvm use 22          # Node >= 18 required
+npm install
+npm run dev         # :5173, proxies /simulate /health /explain to :8000
 ```
 
-### 4. Set up the Cloudflare Tunnel (once only)
+### Run tests locally
 ```bash
-chmod +x setup_tunnel.sh
-./setup_tunnel.sh
+pip install pytest httpx ruff
+PYTHONPATH=hems-backend pytest tests/ -v
 ```
 
-## Running locally (dev mode with hot reload)
+### Lint
 ```bash
-cd hems-frontend && nvm use 22 && npm run dev    # React dev server on :5173, proxies API to :8000
-cd hems-backend  && uvicorn main:app --reload --port 8000
+ruff check hems-backend/ train.py train_helper.py test.py tests/
 ```
 
-## Running for public access
+---
+
+## Public access (Cloudflare Tunnel)
+
 ```bash
-cd hems-frontend && npm run build                # rebuild after any frontend change
-cd hems-backend  && uvicorn main:app --host 0.0.0.0 --port 8000
-cloudflared tunnel run hems-twin                 # in a separate terminal
+npm run build --prefix hems-frontend
+uvicorn main:app --host 0.0.0.0 --port 8000 --app-dir hems-backend &
+cloudflared tunnel run hems-twin
 ```
 
-## Rebuild after frontend changes
-```bash
-cd hems-frontend && npm run build
-# No need to restart uvicorn — FastAPI serves dist/ directly.
-```
+---
 
-## Notes
-- API routes are declared before the StaticFiles mount, so they take priority.
-- During `npm run dev` the Vite proxy handles `/simulate`, `/health`, `/explain`,
-  `/household-range` — no CORS config needed. After build everything is same-origin.
-- The 962 MB Ausgrid CSV is loaded into memory once on the first `/household-range`
-  or `/simulate` call (`get_df()`), then cached.
-- Forecast style is per-agent: `I-*` agents use interval observations (obs_dim 168),
-  `V-*` and `N-*` use point observations (obs_dim 104). `agent_loader.py` handles this.
-- Loaded policies are cached in `agent_loader._policy_cache` to avoid reloading
-  checkpoints on every request.
-- All dashboard chart data (Overview/Household/Clusters/Robustness) is baked into
-  `hems-frontend/src/data/dashboardData.js`; the frontend never reads CSVs at runtime.
-  Only the Digital Twin tab calls the backend.
-```
+## Technical notes
+
+- **Forecast style is per-agent:** `agent_loader.py` reads `AGENT_STYLE_MAP` and builds the correct `ForecastConfig` automatically. `I-*` → interval (obs_dim 168), `N-*/V-*` → point (obs_dim 104), `R-*` → no forecast (obs_dim smaller, episode length = full window).
+- **Error injection is disabled for R-\*:** The no-forecast agents observe nothing about the future, so injecting forecast errors has no effect. `build_sim_env` forces `ForecastErrorConfig(enabled=False)` regardless of the UI selection.
+- **Dataset is loaded once:** `get_df()` in `main.py` caches the 962 MB CSV in memory on first call. `/health` and `/household-range` are importable without the ML stack — torch/tianshou are deferred inside `/simulate`.
+- **Policy cache:** `agent_loader._policy_cache` stores loaded policies by `agent-seed` key, so repeated simulations with the same agent don't reload the checkpoint.
+- **MLflow naming:** model names use the agent prefix (`I/N/V/R`) not the style string to avoid collision between N-\* and V-\* (both use point style but are distinct agents).
