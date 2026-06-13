@@ -47,7 +47,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, Union,Iterable
 from collections import deque
-import pickle, gzip
+import gzip
+import pickle
 
 import numpy as np
 import pandas as pd
@@ -542,7 +543,6 @@ class HEMSEnv(gym.Env):
         # validate start_index range ถ้ามี
         n = len(self.df)
         need = self.episode_len_steps + self.horizon_steps + 1
-        max_start = n - need
 
         cleaned = []
         for i, (cid, s) in enumerate(schedule):
