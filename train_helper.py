@@ -1,12 +1,10 @@
 import os
 from collections import defaultdict, deque
-from dataclasses import asdict
 
 import numpy as np
 import pandas as pd
 import torch
-
-# IMPORTANT: import from patched env
+from torch.optim.lr_scheduler import CosineAnnealingLR
 
 
 # -----------------------------
@@ -221,7 +219,6 @@ def eval_plan_from_test_pools(
     rng.shuffle(plan)
     return plan
 
-import pandas as pd
 
 def split_customer_train_1p5y_val_0p5y_test_1y(
     df: pd.DataFrame,
@@ -436,6 +433,85 @@ def load_checkpoint(path, policy, sampler=None, device="cpu"):
     policy.load_state_dict(ckpt["policy"])
     policy.actor_optim.load_state_dict(ckpt["actor_optim"])
     policy.critic_optim.load_state_dict(ckpt["critic_optim"])
-    # if sampler and ckpt.get("sampler") is not None:
-    #     sampler.load_state_dict(ckpt["sampler"])
     return ckpt["epoch"], ckpt["env_step"], ckpt["best_eval"]
+
+
+# -----------------------------
+# Policy builder (shared by all training scripts)
+# -----------------------------
+def build_policy(env, alg: str, alg_param: dict | None = None, device: str = "cpu", epochs: int = 100):
+    """Build a Tianshou policy (TD3 / SAC / DDPG) for the given env."""
+    from tianshou.policy import DDPGPolicy, SACPolicy, TD3Policy
+    from tianshou.exploration import GaussianNoise
+    from tianshou.utils.net.common import Net
+    from tianshou.utils.net.continuous import Actor, ActorProb, Critic
+
+    if alg_param is None:
+        alg_param = {
+            "tau": 0.005,
+            "gamma": 0.99,
+            "alpha": 0.2,
+            "policy_noise": 0.2,
+            "noise_clip": 0.5,
+            "update_actor_freq": 2,
+        }
+
+    obs_dim = int(np.prod(env.observation_space.shape))
+    act_dim = int(np.prod(env.action_space.shape))
+    total_updates = epochs * 60 * int(env.episode_len_steps)
+
+    net_a = Net(obs_dim, hidden_sizes=[256, 256], device=device)
+    if alg == "SAC":
+        actor = ActorProb(net_a, action_shape=act_dim, max_action=1.0, unbounded=False, device=device).to(device)
+    else:
+        actor = Actor(net_a, action_shape=act_dim, max_action=1.0, device=device).to(device)
+
+    net_c1 = Net(obs_dim + act_dim, hidden_sizes=[256, 256], device=device)
+    critic1 = Critic(net_c1, device=device).to(device)
+    net_c2 = Net(obs_dim + act_dim, hidden_sizes=[256, 256], device=device)
+    critic2 = Critic(net_c2, device=device).to(device)
+
+    actor_optim   = torch.optim.Adam(actor.parameters(),   lr=3e-4)
+    critic1_optim = torch.optim.Adam(critic1.parameters(), lr=3e-4)
+    critic2_optim = torch.optim.Adam(critic2.parameters(), lr=3e-4)
+
+    actor_sched   = CosineAnnealingLR(actor_optim,   T_max=total_updates, eta_min=1e-5)
+    critic1_sched = CosineAnnealingLR(critic1_optim, T_max=total_updates, eta_min=1e-5)
+    critic2_sched = CosineAnnealingLR(critic2_optim, T_max=total_updates, eta_min=1e-5)
+
+    if alg == "TD3":
+        policy = TD3Policy(
+            actor=actor, actor_optim=actor_optim,
+            critic=critic1, critic_optim=critic1_optim,
+            critic2=critic2, critic2_optim=critic2_optim,
+            tau=alg_param["tau"], gamma=alg_param["gamma"],
+            exploration_noise=GaussianNoise(sigma=0.1),
+            policy_noise=alg_param["policy_noise"],
+            noise_clip=alg_param["noise_clip"],
+            update_actor_freq=alg_param["update_actor_freq"],
+            action_space=env.action_space,
+        ).to(device)
+    elif alg == "SAC":
+        target_entropy = float(-act_dim)
+        log_alpha = torch.zeros(1, requires_grad=True, device=device)
+        alpha_optim = torch.optim.Adam([log_alpha], lr=3e-4)
+        policy = SACPolicy(
+            actor=actor, actor_optim=actor_optim,
+            critic=critic1, critic_optim=critic1_optim,
+            critic2=critic2, critic2_optim=critic2_optim,
+            tau=alg_param["tau"], gamma=alg_param["gamma"],
+            alpha=(target_entropy, log_alpha, alpha_optim),
+            action_space=env.action_space,
+        ).to(device)
+    elif alg == "DDPG":
+        policy = DDPGPolicy(
+            actor=actor, actor_optim=actor_optim,
+            critic=critic1, critic_optim=critic1_optim,
+            tau=alg_param["tau"], gamma=alg_param["gamma"],
+            exploration_noise=GaussianNoise(sigma=0.1),
+            action_space=env.action_space,
+        ).to(device)
+    else:
+        raise ValueError(f"Unknown algorithm '{alg}'. Choose from: TD3, SAC, DDPG")
+
+    return policy, [actor_sched, critic1_sched, critic2_sched]
