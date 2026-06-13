@@ -4,6 +4,7 @@ Serves the built React app (dist/) and the simulation API on a single port.
 API routes are declared BEFORE the StaticFiles mount so they take priority.
 """
 
+import json
 import logging
 import os
 import time
@@ -228,11 +229,25 @@ class ExplainRequest(BaseModel):
 
 EXPLAIN_SYSTEM = (
     "You are an energy-systems research assistant explaining the result of a "
-    "home battery (HEMS) reinforcement-learning simulation to a researcher. "
-    "Be concise (3-5 sentences), precise, and grounded only in the numbers given. "
-    "Note caveats when the household is a train household or the date falls in the "
-    "train/validation period (results may be optimistic). Do not invent numbers."
+    "home battery (HEMS) reinforcement-learning simulation to a researcher.\n\n"
+    "Key domain vocabulary:\n"
+    "- TOU pricing: time-of-use tariff — peak (15:30–21:00, ~0.50 AUD/kWh) costs most; "
+    "the battery should charge during cheap off-peak hours (10:30–14:00, ~0.23 AUD/kWh) "
+    "and discharge at peak to cut the bill.\n"
+    "- Agents: R-* = reactive (no forecast); V-* = vanilla point forecast; "
+    "N-* = noise-robust point forecast; I-* = interval forecast (highest information). "
+    "TD3 / SAC / DDPG are the RL algorithms.\n"
+    "- Saving % = (no-battery cost − agent cost) / no-battery cost × 100.\n"
+    "- Train/val period results may be optimistic because the agent was trained on that data.\n"
+    "- Forecast error (noise/bias/drift at X%) degrades point-forecast agents more than "
+    "R-* (no forecast) or I-* (interval forecast).\n\n"
+    "Rules: Be concise (3-5 sentences). Stay grounded in the given numbers. "
+    "Do not invent figures. Flag if the household is 'train' set or the period is 'train'/'val'."
 )
+
+# Optional local LLM via Ollama (used when ANTHROPIC_API_KEY is not set).
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "").rstrip("/")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "mistral")
 
 
 def _fallback_stream(req: ExplainRequest):
@@ -245,19 +260,42 @@ def _fallback_stream(req: ExplainRequest):
     )
     if req.household_role == "train" or req.period in ("train", "val"):
         msg += "Note: this configuration overlaps training/validation data, so the saving may be optimistic. "
-    msg += "(Set ANTHROPIC_API_KEY to enable a model-generated explanation.)"
+    msg += "(Set ANTHROPIC_API_KEY or OLLAMA_URL to enable a model-generated explanation.)"
     for word in msg.split():
         yield word + " "
 
 
+def _ollama_stream(user_msg: str):
+    """Stream tokens from a locally running Ollama model."""
+    import httpx
+    url = f"{OLLAMA_URL}/api/chat"
+    payload = {
+        "model": OLLAMA_MODEL,
+        "stream": True,
+        "messages": [
+            {"role": "system", "content": EXPLAIN_SYSTEM},
+            {"role": "user",   "content": user_msg},
+        ],
+        "options": {"num_predict": 400},
+    }
+    try:
+        with httpx.Client(timeout=60) as client:
+            with client.stream("POST", url, json=payload) as resp:
+                for line in resp.iter_lines():
+                    if not line:
+                        continue
+                    chunk = json.loads(line)
+                    token = chunk.get("message", {}).get("content", "")
+                    if token:
+                        yield token
+                    if chunk.get("done"):
+                        break
+    except Exception as exc:  # noqa: BLE001
+        yield f"(Ollama unavailable: {exc})"
+
+
 @app.post("/explain")
 async def explain(req: ExplainRequest):
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    model = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6")
-
-    if not api_key:
-        return StreamingResponse(_fallback_stream(req), media_type="text/plain")
-
     user_msg = (
         f"Simulation result:\n"
         f"- Household: {req.household_id} ({req.household_role} set)\n"
@@ -269,22 +307,31 @@ async def explain(req: ExplainRequest):
         f"Explain what this means for the researcher."
     )
 
-    def generate():
-        try:
-            import anthropic
-            client = anthropic.Anthropic(api_key=api_key)
-            with client.messages.stream(
-                model=model,
-                max_tokens=400,
-                system=EXPLAIN_SYSTEM,
-                messages=[{"role": "user", "content": user_msg}],
-            ) as stream:
-                for text in stream.text_stream:
-                    yield text
-        except Exception as exc:  # noqa: BLE001
-            yield f"(explanation unavailable: {exc})"
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    if api_key:
+        model = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6")
 
-    return StreamingResponse(generate(), media_type="text/plain")
+        def generate():
+            try:
+                import anthropic
+                client = anthropic.Anthropic(api_key=api_key)
+                with client.messages.stream(
+                    model=model,
+                    max_tokens=400,
+                    system=EXPLAIN_SYSTEM,
+                    messages=[{"role": "user", "content": user_msg}],
+                ) as stream:
+                    for text in stream.text_stream:
+                        yield text
+            except Exception as exc:  # noqa: BLE001
+                yield f"(explanation unavailable: {exc})"
+
+        return StreamingResponse(generate(), media_type="text/plain")
+
+    if OLLAMA_URL:
+        return StreamingResponse(_ollama_stream(user_msg), media_type="text/plain")
+
+    return StreamingResponse(_fallback_stream(req), media_type="text/plain")
 
 
 # ── Serve the built React app (AFTER the API routes) ──

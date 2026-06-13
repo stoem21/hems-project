@@ -261,6 +261,29 @@ npm install
 npm run dev         # :5173, proxies /simulate /health /explain to :8000
 ```
 
+### AI-generated explanations (optional)
+
+The Simulation tab can stream a 3-5 sentence explanation after each run.
+Two backends are supported — the first one found wins:
+
+**Option A — Claude (Anthropic API)**
+```bash
+echo 'ANTHROPIC_API_KEY=sk-ant-...' >> .env
+```
+
+**Option B — Local LLM via Ollama (no API key needed)**
+```bash
+# Install Ollama: https://ollama.com
+ollama pull mistral          # or: llama3.1, phi3, qwen2.5, etc.
+echo 'OLLAMA_URL=http://localhost:11434' >> .env
+echo 'OLLAMA_MODEL=mistral'             >> .env
+```
+
+Priority: `ANTHROPIC_API_KEY` → `OLLAMA_URL` → plain-text fallback (always works).
+
+Recommended local models (7–8B range is sufficient for this 3-5 sentence task):
+`mistral`, `llama3.1`, `qwen2.5` — pull with `ollama pull <name>`.
+
 ### Run tests locally
 ```bash
 pip install pytest httpx ruff
