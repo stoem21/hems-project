@@ -5,6 +5,9 @@ agent/
 mlruns/
 checkpoints_*/
 
+# Raw Ausgrid CSV downloads (~60 MB each — download from Ausgrid website)
+data-preprocess/ausgrid/
+
 # Python env / caches
 hems-backend/.venv/
 __pycache__/
