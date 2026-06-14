@@ -247,7 +247,7 @@ EXPLAIN_SYSTEM = (
 
 # Optional local LLM via Ollama (used when ANTHROPIC_API_KEY is not set).
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "").rstrip("/")
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "mistral")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
 
 
 def _fallback_stream(req: ExplainRequest):

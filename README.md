@@ -274,15 +274,17 @@ echo 'ANTHROPIC_API_KEY=sk-ant-...' >> .env
 **Option B — Local LLM via Ollama (no API key needed)**
 ```bash
 # Install Ollama: https://ollama.com
-ollama pull mistral          # or: llama3.1, phi3, qwen2.5, etc.
+ollama pull qwen2.5:7b       # recommended; or: llama3.1, mistral, phi3
 echo 'OLLAMA_URL=http://localhost:11434' >> .env
-echo 'OLLAMA_MODEL=mistral'             >> .env
+echo 'OLLAMA_MODEL=qwen2.5:7b'           >> .env
 ```
 
 Priority: `ANTHROPIC_API_KEY` → `OLLAMA_URL` → plain-text fallback (always works).
 
 Recommended local models (7–8B range is sufficient for this 3-5 sentence task):
-`mistral`, `llama3.1`, `qwen2.5` — pull with `ollama pull <name>`.
+`qwen2.5:7b` (default), `llama3.1`, `mistral` — pull with `ollama pull <name>`.
+The model loads into memory on the first `/explain` call (~10-30 s cold start) and stays
+resident for ~5 min of idle, so subsequent explanations are fast.
 
 ### Run tests locally
 ```bash
