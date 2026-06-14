@@ -76,9 +76,15 @@ docker compose down
 |---------|-----|
 | Dashboard + API | http://localhost:8000 |
 | MLflow tracking UI | http://localhost:5000 |
+| Ollama (local LLM for `/explain`) | http://localhost:11434 |
 
 The dataset is mounted as a read-only volume — it is never baked into the image.
 Agent checkpoints are copied into the image at build time (`agent/*.pt`).
+
+On the first `docker compose up`, the `ollama-pull` service downloads the explanation model
+(`qwen2.5:7b`, ~4.5 GB) into a named volume — follow progress with
+`docker compose logs -f ollama-pull`. Until it finishes, the Simulation tab's Explanation panel
+shows a "still computing" spinner. The download happens once; later starts reuse the volume.
 
 ---
 
@@ -148,11 +154,24 @@ customer_id,dt,load,pv,price
 
 > **Note:** The raw CSV contains two leading index columns that the backend drops automatically via `usecols`. You do not need to pre-process the file.
 
-Optional — enable AI-generated simulation explanations:
+**AI-generated simulation explanations.** The stack ships a local LLM (the `ollama` service,
+`qwen2.5:7b`) so the Simulation tab streams a real explanation with no API key. `/explain` chooses
+a backend in priority order — `ANTHROPIC_API_KEY` (Claude) → `OLLAMA_URL` (local) → plain-text
+template — and a badge in the panel shows which one produced the text.
+
 ```bash
+# Use Claude instead of the local model (optional, best quality):
 echo 'ANTHROPIC_API_KEY=sk-ant-...' >> .env
-docker compose up --build
+
+# Or pick a lighter local model (default is qwen2.5:7b):
+echo 'OLLAMA_MODEL=qwen2.5:3b' >> .env      # ~3 GB, much faster on CPU
 ```
+
+- **GPU:** Docker-on-Mac is CPU-only (no Metal passthrough), so a 7B model takes ~20-60 s per
+  explanation. On an NVIDIA Linux host, uncomment the `deploy.resources` block in the `ollama`
+  service in `docker-compose.yml` for GPU acceleration.
+- **Memory:** `qwen2.5:7b` needs ~5-6 GB. If the `ollama` container is OOM-killed, raise Docker
+  Desktop's memory limit or set `OLLAMA_MODEL=qwen2.5:3b` (~3 GB).
 
 ---
 

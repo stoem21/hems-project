@@ -13,10 +13,14 @@ services:
     environment:
       # Optional: point the backend at the MLflow tracking server
       MLFLOW_TRACKING_URI: http://mlflow:5000
-      # Optional: enable the /explain streaming endpoint
+      # /explain backends — Claude wins if its key is set, else the local Ollama model
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
     depends_on:
       mlflow:
+        condition: service_healthy
+      ollama:
         condition: service_healthy
     restart: unless-stopped
 
@@ -41,7 +45,44 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # ── Local LLM for /explain (CPU by default; see GPU note in README) ──────────
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      - "11434:11434"          # optional — handy for: curl localhost:11434/api/tags
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+    # ── Uncomment on an NVIDIA Linux host for GPU acceleration ──
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # One-shot: pull the model after the server is healthy, then exit.
+  # Idempotent — re-running `docker compose up` is a fast no-op if already present.
+  ollama-pull:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: ollama:11434
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-qwen2.5:7b}"]
+    restart: "no"
+
 
 volumes:
   # Named volume so MLflow run data survives container restarts
   mlruns:
+  # Ollama model weights (~4.5 GB for qwen2.5:7b) — persist across restarts
+  ollama_models:
