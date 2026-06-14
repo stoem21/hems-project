@@ -113,6 +113,8 @@ export default function DigitalTwin() {
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [explanation, setExplanation] = useState("");
+  const [explainSource, setExplainSource] = useState("");
+  const [explaining, setExplaining] = useState(false);
 
   // Fetch the available date range whenever the household changes.
   useEffect(() => {
@@ -155,6 +157,8 @@ export default function DigitalTwin() {
     setError(null);
     setResult(null);
     setExplanation("");
+    setExplainSource("");
+    setExplaining(false);
     try {
       const body = {
         household_id: household,
@@ -185,6 +189,7 @@ export default function DigitalTwin() {
   }
 
   async function streamExplanation(data) {
+    setExplaining(true);
     try {
       const r = await fetch(`${BACKEND_URL}/explain`, {
         method: "POST",
@@ -203,6 +208,7 @@ export default function DigitalTwin() {
           start_date: data.start_date,
         }),
       });
+      setExplainSource(r.headers.get("X-Explain-Source") || "");
       if (!r.body) {
         setExplanation(await r.text());
         return;
@@ -218,6 +224,8 @@ export default function DigitalTwin() {
       }
     } catch {
       setExplanation("(explanation unavailable)");
+    } finally {
+      setExplaining(false);
     }
   }
 
@@ -562,10 +570,25 @@ export default function DigitalTwin() {
             </ResponsiveContainer>
           </div>
 
-          {/* <div className="card">
-            <h3>Explanation</h3>
-            <pre className="explain-pre">{explanation || '…'}</pre>
-          </div> */}
+          <div className="card">
+            <h3>
+              Explanation
+              {explainSource && (
+                <span className="explain-source">{explainSource}</span>
+              )}
+            </h3>
+            {explaining && !explanation ? (
+              <div className="explain-loading">
+                <span className="spinner" />
+                <span>
+                  Generating explanation… the local model is still computing
+                  (this can take a while on CPU).
+                </span>
+              </div>
+            ) : (
+              <pre className="explain-pre">{explanation || '…'}</pre>
+            )}
+          </div>
         </>
       )}
     </div>

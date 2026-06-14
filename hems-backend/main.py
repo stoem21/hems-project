@@ -250,6 +250,15 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "").rstrip("/")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
 
 
+def _source_headers(source: str) -> dict[str, str]:
+    """Header telling the frontend which engine produced the explanation.
+    Exposed for CORS so it stays readable behind a cross-origin tunnel."""
+    return {
+        "X-Explain-Source": source,
+        "Access-Control-Expose-Headers": "X-Explain-Source",
+    }
+
+
 def _fallback_stream(req: ExplainRequest):
     msg = (
         f"Household {req.household_id} ({req.household_role} set) simulated with "
@@ -285,6 +294,9 @@ def _ollama_stream(user_msg: str):
                     if not line:
                         continue
                     chunk = json.loads(line)
+                    if chunk.get("error"):
+                        yield f"(Ollama: {chunk['error']})"
+                        break
                     token = chunk.get("message", {}).get("content", "")
                     if token:
                         yield token
@@ -326,12 +338,24 @@ async def explain(req: ExplainRequest):
             except Exception as exc:  # noqa: BLE001
                 yield f"(explanation unavailable: {exc})"
 
-        return StreamingResponse(generate(), media_type="text/plain")
+        return StreamingResponse(
+            generate(),
+            media_type="text/plain",
+            headers=_source_headers(f"Claude ({model})"),
+        )
 
     if OLLAMA_URL:
-        return StreamingResponse(_ollama_stream(user_msg), media_type="text/plain")
+        return StreamingResponse(
+            _ollama_stream(user_msg),
+            media_type="text/plain",
+            headers=_source_headers(f"Ollama ({OLLAMA_MODEL})"),
+        )
 
-    return StreamingResponse(_fallback_stream(req), media_type="text/plain")
+    return StreamingResponse(
+        _fallback_stream(req),
+        media_type="text/plain",
+        headers=_source_headers("Built-in template"),
+    )
 
 
 # ── Serve the built React app (AFTER the API routes) ──

@@ -198,6 +198,31 @@ button.ghost {
   min-height: 60px;
 }
 
+.explain-source {
+  margin-left: 10px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+  vertical-align: middle;
+}
+
+.explain-loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 0.86rem;
+  padding: 16px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-height: 60px;
+}
+
 .spinner {
   display: inline-block; width: 18px; height: 18px;
   border: 2px solid rgba(0,0,0,0.15); border-top-color: var(--interval);
