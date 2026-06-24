@@ -1,5 +1,4 @@
 services:
-
   # ── HEMS API + React dashboard ───────────────────────────────────────────
   api:
     build: .
@@ -12,7 +11,7 @@ services:
       - mlruns:/app/mlruns
     environment:
       # Optional: point the backend at the MLflow tracking server
-      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_TRACKING_URI: http://mlflow:5001
       # /explain backends — Claude wins if its key is set, else the local Ollama model
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OLLAMA_URL: http://ollama:11434
@@ -30,16 +29,25 @@ services:
   mlflow:
     build: .
     ports:
-      - "5000:5000"
+      - "5001:5001"
     volumes:
       - mlruns:/app/mlruns
+    environment:
+      # Newer MLflow refuses to boot on a plain file store unless this opt-out is set.
+      MLFLOW_ALLOW_FILE_STORE: "true"
     command: >
       mlflow server
       --host 0.0.0.0
-      --port 5000
+      --port 5001
       --backend-store-uri /app/mlruns
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:5001/health')",
+        ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -51,7 +59,7 @@ services:
     volumes:
       - ollama_models:/root/.ollama
     ports:
-      - "11434:11434"          # optional — handy for: curl localhost:11434/api/tags
+      - "11434:11434" # optional — handy for: curl localhost:11434/api/tags
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 10s
@@ -79,7 +87,6 @@ services:
       OLLAMA_HOST: ollama:11434
     entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-qwen2.5:7b}"]
     restart: "no"
-
 
 volumes:
   # Named volume so MLflow run data survives container restarts
