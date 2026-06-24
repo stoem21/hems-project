@@ -288,7 +288,7 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "").rstrip("/")
 # Ollama for the model storage directory.
 OLLAMA_MODEL_CHOICES = [
     m.strip()
-    for m in os.environ.get("OLLAMA_MODEL_CHOICES", "qwen2.5:7b,qwen3.5:9b").split(",")
+    for m in os.environ.get("OLLAMA_MODEL_CHOICES", "qwen2.5:7b").split(",")
     if m.strip()
 ]
 OLLAMA_DEFAULT_MODEL = OLLAMA_MODEL_CHOICES[0] if OLLAMA_MODEL_CHOICES else "qwen2.5:7b"

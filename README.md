@@ -81,8 +81,8 @@ docker compose down
 The dataset is mounted as a read-only volume — it is never baked into the image.
 Agent checkpoints are copied into the image at build time (`agent/*.pt`).
 
-On the first `docker compose up`, the `ollama-pull` service downloads the explanation models
-(`qwen2.5:7b` ~4.7 GB + `qwen3.5:9b` ~6.6 GB) into a named volume — follow progress with
+On the first `docker compose up`, the `ollama-pull` service downloads the explanation model
+(`qwen2.5:7b`, ~4.7 GB) into a named volume — follow progress with
 `docker compose logs -f ollama-pull`. Until it finishes, the Simulation tab's Explanation panel
 shows a "still computing" spinner. The download happens once; later starts reuse the volume.
 
@@ -154,27 +154,29 @@ customer_id,dt,load,pv,price
 
 > **Note:** The raw CSV contains two leading index columns that the backend drops automatically via `usecols`. You do not need to pre-process the file.
 
-**AI-generated simulation explanations.** The stack ships local LLMs (the `ollama` service) so the
-Simulation tab streams a real explanation with no API key. The panel has a **Model** dropdown to
-choose the engine per run — it lists each local model plus Claude (if a key is set) and defaults
-to the faster local `qwen2.5:7b`. Switching engines re-generates the explanation for the same run,
-and a badge shows which one produced the text. Under the hood `/explain` takes `engine` + `model`;
-when none is given it falls back to the priority order `ANTHROPIC_API_KEY` (Claude) → `OLLAMA_URL`
-(local) → plain-text template.
+**AI-generated simulation explanations.** The stack ships a local LLM (the `ollama` service,
+`qwen2.5:7b`) so the Simulation tab streams a real explanation with no API key. The panel has a
+**Model** dropdown to choose the engine per run — it lists each local model plus Claude (if a key
+is set) and defaults to the local `qwen2.5:7b`. Switching engines re-generates the explanation for
+the same run, and a badge shows which one produced the text. Under the hood `/explain` takes
+`engine` + `model`; when none is given it falls back to the priority order `ANTHROPIC_API_KEY`
+(Claude) → `OLLAMA_URL` (local) → plain-text template.
 
 ```bash
 # Add a Claude key to enable the Claude option in the dropdown (optional, fastest):
 echo 'ANTHROPIC_API_KEY=sk-ant-...' >> .env
 
-# Customise the local models in the dropdown (comma-separated; first = default):
-echo 'OLLAMA_MODEL_CHOICES=qwen2.5:3b,qwen2.5:7b,qwen3.5:9b' >> .env
+# Offer more local models in the dropdown (comma-separated; first = default).
+# Larger models like qwen3.5:9b are only practical on a GPU host — see below.
+echo 'OLLAMA_MODEL_CHOICES=qwen2.5:7b,qwen3.5:9b' >> .env
 ```
 
-- **GPU:** Docker-on-Mac is CPU-only (no Metal passthrough), so `qwen2.5:7b` takes ~25 s warm and
-  `qwen3.5:9b` ~1-4 min (use the Claude option, or a smaller model, for speed). On an NVIDIA Linux
-  host, uncomment the `deploy.resources` block in the `ollama` service for GPU acceleration.
-- **Memory:** `qwen3.5:9b` needs ~7-8 GB. If the `ollama` container is OOM-killed, raise Docker
-  Desktop's memory limit or drop the larger models from `OLLAMA_MODEL_CHOICES`.
+- **GPU:** Docker-on-Mac is CPU-only (no Metal passthrough), so `qwen2.5:7b` takes ~25 s warm; a
+  bigger model like `qwen3.5:9b` would be ~1-4 min (use the Claude option for speed). On an NVIDIA
+  Linux host, uncomment the `deploy.resources` block in the `ollama` service for GPU acceleration —
+  then larger models in `OLLAMA_MODEL_CHOICES` become practical.
+- **Memory:** `qwen2.5:7b` needs ~5-6 GB. If the `ollama` container is OOM-killed, raise Docker
+  Desktop's memory limit or use a smaller model (e.g. `qwen2.5:3b`, ~3 GB).
 
 ---
 
@@ -296,18 +298,18 @@ echo 'ANTHROPIC_API_KEY=sk-ant-...' >> .env
 **Option B — Local LLM via Ollama (no API key needed)**
 ```bash
 # Install Ollama: https://ollama.com
-ollama pull qwen2.5:7b && ollama pull qwen3.5:9b      # the two dropdown defaults
+ollama pull qwen2.5:7b                                  # the shipped default
 echo 'OLLAMA_URL=http://localhost:11434' >> .env
-echo 'OLLAMA_MODEL_CHOICES=qwen2.5:7b,qwen3.5:9b'     >> .env   # first = default
+echo 'OLLAMA_MODEL_CHOICES=qwen2.5:7b'   >> .env        # comma-separate to add more
 ```
 
 The dropdown offers each model in `OLLAMA_MODEL_CHOICES` plus Claude (if a key is set); the first
 listed model is the default. When `/explain` gets no explicit choice it falls back to the priority
 `ANTHROPIC_API_KEY` → `OLLAMA_URL` → plain-text fallback (always works).
 
-Each model loads into memory on first use (cold start) and stays resident for ~5 min of idle, so
-subsequent explanations with the same model are faster. `qwen2.5:7b` (~25 s warm on CPU) is the
-default; `qwen3.5:9b` is sharper but slower (~1-4 min on CPU).
+The model loads into memory on first use (cold start) and stays resident for ~5 min of idle, so
+subsequent explanations are faster — `qwen2.5:7b` is ~25 s warm on CPU. Add larger models (e.g.
+`qwen3.5:9b`) to the list only on a GPU host, where they run in seconds rather than minutes.
 
 ### Run tests locally
 ```bash

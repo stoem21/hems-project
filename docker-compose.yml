@@ -17,7 +17,7 @@ services:
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-6}
       OLLAMA_URL: http://ollama:11434
       # Local models offered in the selector (first = default). Comma-separated.
-      OLLAMA_MODEL_CHOICES: ${OLLAMA_MODEL_CHOICES:-qwen2.5:7b,qwen3.5:9b}
+      OLLAMA_MODEL_CHOICES: ${OLLAMA_MODEL_CHOICES:-qwen2.5:7b}
     depends_on:
       mlflow:
         condition: service_healthy
@@ -87,7 +87,7 @@ services:
         condition: service_healthy
     environment:
       OLLAMA_HOST: ollama:11434
-      OLLAMA_MODEL_CHOICES: ${OLLAMA_MODEL_CHOICES:-qwen2.5:7b,qwen3.5:9b}
+      OLLAMA_MODEL_CHOICES: ${OLLAMA_MODEL_CHOICES:-qwen2.5:7b}
     # Pull every model offered in the selector (idempotent — already-present = no-op).
     entrypoint:
       - /bin/sh
