@@ -253,6 +253,8 @@ class ExplainRequest(BaseModel):
     charge_offpeak_kwh: float = 0.0
     discharge_peak_kwh: float = 0.0
     total_load_kwh: float = 0.0
+    # Which explanation engine to use: "ollama" | "claude" | "" (auto/priority).
+    engine: str = ""
 
 
 EXPLAIN_SYSTEM = (
@@ -279,7 +281,7 @@ EXPLAIN_SYSTEM = (
 
 # Optional local LLM via Ollama (used when ANTHROPIC_API_KEY is not set).
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "").rstrip("/")
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3.5:9b")
 
 
 def _source_headers(source: str) -> dict[str, str]:
@@ -313,6 +315,9 @@ def _ollama_stream(user_msg: str):
     payload = {
         "model": OLLAMA_MODEL,
         "stream": True,
+        # Disable chain-of-thought for thinking models (e.g. Qwen3.x) so the panel
+        # gets the answer, not <think> traces. Ignored by non-thinking models.
+        "think": False,
         "messages": [
             {"role": "system", "content": EXPLAIN_SYSTEM},
             {"role": "user",   "content": user_msg},
@@ -341,6 +346,21 @@ def _ollama_stream(user_msg: str):
         yield f"(Ollama unavailable: {exc})"
 
 
+@app.get("/models")
+async def models():
+    """List the explanation engines the frontend selector can offer. Default is the
+    local Ollama model when available (free), otherwise Claude."""
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    engines = []
+    if OLLAMA_URL:
+        engines.append({"id": "ollama", "label": f"Local — {OLLAMA_MODEL}"})
+    if api_key:
+        cmodel = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6")
+        engines.append({"id": "claude", "label": f"Claude — {cmodel}"})
+    default = "ollama" if OLLAMA_URL else ("claude" if api_key else "fallback")
+    return {"engines": engines, "default": default}
+
+
 @app.post("/explain")
 async def explain(req: ExplainRequest):
     user_msg = (
@@ -362,9 +382,13 @@ async def explain(req: ExplainRequest):
     user_msg += "Explain what this means for the researcher."
 
     api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if api_key:
-        model = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6")
+    model = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6")
 
+    # Resolve the engine: an explicit request wins; empty falls back to the
+    # availability-based priority (Claude → Ollama → template).
+    engine = req.engine or ("claude" if api_key else ("ollama" if OLLAMA_URL else "fallback"))
+
+    if engine == "claude" and api_key:
         def generate():
             try:
                 import anthropic
@@ -386,7 +410,7 @@ async def explain(req: ExplainRequest):
             headers=_source_headers(f"Claude ({model})"),
         )
 
-    if OLLAMA_URL:
+    if engine == "ollama" and OLLAMA_URL:
         return StreamingResponse(
             _ollama_stream(user_msg),
             media_type="text/plain",

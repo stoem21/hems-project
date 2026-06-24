@@ -82,7 +82,7 @@ The dataset is mounted as a read-only volume — it is never baked into the imag
 Agent checkpoints are copied into the image at build time (`agent/*.pt`).
 
 On the first `docker compose up`, the `ollama-pull` service downloads the explanation model
-(`qwen2.5:7b`, ~4.5 GB) into a named volume — follow progress with
+(`qwen3.5:9b`, ~6.6 GB) into a named volume — follow progress with
 `docker compose logs -f ollama-pull`. Until it finishes, the Simulation tab's Explanation panel
 shows a "still computing" spinner. The download happens once; later starts reuse the volume.
 
@@ -155,22 +155,25 @@ customer_id,dt,load,pv,price
 > **Note:** The raw CSV contains two leading index columns that the backend drops automatically via `usecols`. You do not need to pre-process the file.
 
 **AI-generated simulation explanations.** The stack ships a local LLM (the `ollama` service,
-`qwen2.5:7b`) so the Simulation tab streams a real explanation with no API key. `/explain` chooses
-a backend in priority order — `ANTHROPIC_API_KEY` (Claude) → `OLLAMA_URL` (local) → plain-text
-template — and a badge in the panel shows which one produced the text.
+`qwen3.5:9b`) so the Simulation tab streams a real explanation with no API key. The panel has a
+**Model** dropdown to choose the engine per run — it defaults to the local model and lets you
+switch to Claude on demand (switching re-generates the explanation for the same run). A badge
+shows which engine produced the text. Under the hood `/explain` takes an `engine` choice, and
+when none is given falls back to the priority order `ANTHROPIC_API_KEY` (Claude) → `OLLAMA_URL`
+(local) → plain-text template.
 
 ```bash
-# Use Claude instead of the local model (optional, best quality):
+# Add a Claude key to enable the Claude option in the dropdown (optional, fastest):
 echo 'ANTHROPIC_API_KEY=sk-ant-...' >> .env
 
-# Or pick a lighter local model (default is qwen2.5:7b):
+# Or pick a different local model (default is qwen3.5:9b):
 echo 'OLLAMA_MODEL=qwen2.5:3b' >> .env      # ~3 GB, much faster on CPU
 ```
 
-- **GPU:** Docker-on-Mac is CPU-only (no Metal passthrough), so a 7B model takes ~20-60 s per
-  explanation. On an NVIDIA Linux host, uncomment the `deploy.resources` block in the `ollama`
-  service in `docker-compose.yml` for GPU acceleration.
-- **Memory:** `qwen2.5:7b` needs ~5-6 GB. If the `ollama` container is OOM-killed, raise Docker
+- **GPU:** Docker-on-Mac is CPU-only (no Metal passthrough), so a 9B model takes ~1-4 min per
+  explanation (use the Claude option, or a smaller `OLLAMA_MODEL`, for speed). On an NVIDIA Linux
+  host, uncomment the `deploy.resources` block in the `ollama` service for GPU acceleration.
+- **Memory:** `qwen3.5:9b` needs ~7-8 GB. If the `ollama` container is OOM-killed, raise Docker
   Desktop's memory limit or set `OLLAMA_MODEL=qwen2.5:3b` (~3 GB).
 
 ---
@@ -293,17 +296,17 @@ echo 'ANTHROPIC_API_KEY=sk-ant-...' >> .env
 **Option B — Local LLM via Ollama (no API key needed)**
 ```bash
 # Install Ollama: https://ollama.com
-ollama pull qwen2.5:7b       # recommended; or: llama3.1, mistral, phi3
+ollama pull qwen3.5:9b       # default; or a lighter one: qwen2.5:3b, llama3.1, mistral
 echo 'OLLAMA_URL=http://localhost:11434' >> .env
-echo 'OLLAMA_MODEL=qwen2.5:7b'           >> .env
+echo 'OLLAMA_MODEL=qwen3.5:9b'           >> .env
 ```
 
 Priority: `ANTHROPIC_API_KEY` → `OLLAMA_URL` → plain-text fallback (always works).
 
-Recommended local models (7–8B range is sufficient for this 3-5 sentence task):
-`qwen2.5:7b` (default), `llama3.1`, `mistral` — pull with `ollama pull <name>`.
-The model loads into memory on the first `/explain` call (~10-30 s cold start) and stays
-resident for ~5 min of idle, so subsequent explanations are fast.
+Recommended local models: `qwen3.5:9b` (default), or lighter `qwen2.5:7b` / `qwen2.5:3b` for
+faster CPU inference — pull with `ollama pull <name>`. The model loads into memory on the first
+`/explain` call (cold start) and stays resident for ~5 min of idle, so subsequent explanations
+are faster.
 
 ### Run tests locally
 ```bash
