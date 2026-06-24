@@ -107,6 +107,27 @@ class SimulateRequest(BaseModel):
     error_pct: float = 0.0
 
 
+def summarise_habit(load, pv, dispatch, rates):
+    """Compact 'usage habit + battery action' summary from the rollout timelines,
+    so /explain can describe THIS household concretely. Energy in kWh (each step is
+    DT_HOURS long); TOU tier inferred from the per-step price."""
+    total_load = sum(load) * DT_HOURS
+    if total_load <= 0:
+        return {"peak_load_pct": 0.0, "solar_cover_pct": 0.0,
+                "charge_offpeak_kwh": 0.0, "discharge_peak_kwh": 0.0, "total_load_kwh": 0.0}
+    peak_load = sum(l for l, r in zip(load, rates) if r >= 0.45) * DT_HOURS
+    solar = sum(pv) * DT_HOURS
+    charge_off = sum(d for d, r in zip(dispatch, rates) if d > 0 and r <= 0.27) * DT_HOURS
+    discharge_pk = sum(-d for d, r in zip(dispatch, rates) if d < 0 and r >= 0.45) * DT_HOURS
+    return {
+        "peak_load_pct":      round(peak_load / total_load * 100, 1),
+        "solar_cover_pct":    round(solar / total_load * 100, 1),
+        "charge_offpeak_kwh": round(charge_off, 2),
+        "discharge_peak_kwh": round(discharge_pk, 2),
+        "total_load_kwh":     round(total_load, 2),
+    }
+
+
 @app.post("/simulate")
 async def simulate(req: SimulateRequest):
     df = get_df()
@@ -210,6 +231,7 @@ async def simulate(req: SimulateRequest):
         "tou_rates": tou_rates,
         "load_timeline": load_timeline,
         "pv_timeline": pv_timeline,
+        "habit": summarise_habit(load_timeline, pv_timeline, dispatch_timeline, tou_rates),
     }
 
 
@@ -225,6 +247,12 @@ class ExplainRequest(BaseModel):
     error_pct: float
     n_days: int
     start_date: str
+    # Usage-habit summary from /simulate (defaulted so older callers still work).
+    peak_load_pct: float = 0.0
+    solar_cover_pct: float = 0.0
+    charge_offpeak_kwh: float = 0.0
+    discharge_peak_kwh: float = 0.0
+    total_load_kwh: float = 0.0
 
 
 EXPLAIN_SYSTEM = (
@@ -241,8 +269,12 @@ EXPLAIN_SYSTEM = (
     "- Train/val period results may be optimistic because the agent was trained on that data.\n"
     "- Forecast error (noise/bias/drift at X%) degrades point-forecast agents more than "
     "R-* (no forecast) or I-* (interval forecast).\n\n"
-    "Rules: Be concise (3-5 sentences). Stay grounded in the given numbers. "
-    "Do not invent figures. Flag if the household is 'train' set or the period is 'train'/'val'."
+    "Rules: In 3-5 sentences for a researcher, (1) characterise this household's usage habit from "
+    "the peak-load share and solar-coverage figures, (2) explain how the agent cut the bill by "
+    "charging the battery in cheap off-peak hours and discharging during the expensive peak, citing "
+    "the kWh shifted, and (3) end with one actionable takeaway (e.g. whether a higher-information "
+    "agent or more solar self-use would help). Stay grounded in the given numbers; do not invent "
+    "figures. Flag if the household is 'train' set or the period is 'train'/'val'."
 )
 
 # Optional local LLM via Ollama (used when ANTHROPIC_API_KEY is not set).
@@ -288,7 +320,10 @@ def _ollama_stream(user_msg: str):
         "options": {"num_predict": 400},
     }
     try:
-        with httpx.Client(timeout=60) as client:
+        # Generous read timeout: on CPU the first token can take >60 s for a 7B model
+        # (prompt eval, plus model load if it was evicted); inter-token gaps are small.
+        timeout = httpx.Timeout(300.0, connect=10.0)
+        with httpx.Client(timeout=timeout) as client:
             with client.stream("POST", url, json=payload) as resp:
                 for line in resp.iter_lines():
                     if not line:
@@ -316,8 +351,15 @@ async def explain(req: ExplainRequest):
         f"- Annualised cost: AUD {req.annual_cost:.0f}\n"
         f"- Saving vs no-battery: {req.saving_pct:.1f}%\n"
         f"- Forecast error injected: {req.error_type} at {req.error_pct}%\n"
-        f"Explain what this means for the researcher."
     )
+    if req.total_load_kwh > 0:
+        user_msg += (
+            f"- Usage habit: {req.peak_load_pct:.0f}% of demand falls in the expensive peak window; "
+            f"rooftop solar covers ~{req.solar_cover_pct:.0f}% of total consumption.\n"
+            f"- Battery action: charged {req.charge_offpeak_kwh:.1f} kWh in cheap off-peak hours and "
+            f"discharged {req.discharge_peak_kwh:.1f} kWh during peak (the load-shifting that cuts the bill).\n"
+        )
+    user_msg += "Explain what this means for the researcher."
 
     api_key = os.environ.get("ANTHROPIC_API_KEY")
     if api_key:

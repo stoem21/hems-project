@@ -206,6 +206,7 @@ export default function DigitalTwin() {
           error_pct: data.error_pct,
           n_days: data.n_days,
           start_date: data.start_date,
+          ...(data.habit || {}),
         }),
       });
       setExplainSource(r.headers.get("X-Explain-Source") || "");
