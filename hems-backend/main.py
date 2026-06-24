@@ -255,6 +255,8 @@ class ExplainRequest(BaseModel):
     total_load_kwh: float = 0.0
     # Which explanation engine to use: "ollama" | "claude" | "" (auto/priority).
     engine: str = ""
+    # For engine="ollama": which local model (must be in OLLAMA_MODEL_CHOICES).
+    model: str = ""
 
 
 EXPLAIN_SYSTEM = (
@@ -281,7 +283,15 @@ EXPLAIN_SYSTEM = (
 
 # Optional local LLM via Ollama (used when ANTHROPIC_API_KEY is not set).
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "").rstrip("/")
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3.5:9b")
+# Local models offered in the explanation selector (first = default). Note: the
+# name is OLLAMA_MODEL_CHOICES, not OLLAMA_MODELS — the latter is reserved by
+# Ollama for the model storage directory.
+OLLAMA_MODEL_CHOICES = [
+    m.strip()
+    for m in os.environ.get("OLLAMA_MODEL_CHOICES", "qwen2.5:7b,qwen3.5:9b").split(",")
+    if m.strip()
+]
+OLLAMA_DEFAULT_MODEL = OLLAMA_MODEL_CHOICES[0] if OLLAMA_MODEL_CHOICES else "qwen2.5:7b"
 
 
 def _source_headers(source: str) -> dict[str, str]:
@@ -308,12 +318,12 @@ def _fallback_stream(req: ExplainRequest):
         yield word + " "
 
 
-def _ollama_stream(user_msg: str):
+def _ollama_stream(user_msg: str, model: str):
     """Stream tokens from a locally running Ollama model."""
     import httpx
     url = f"{OLLAMA_URL}/api/chat"
     payload = {
-        "model": OLLAMA_MODEL,
+        "model": model,
         "stream": True,
         # Disable chain-of-thought for thinking models (e.g. Qwen3.x) so the panel
         # gets the answer, not <think> traces. Ignored by non-thinking models.
@@ -353,11 +363,19 @@ async def models():
     api_key = os.environ.get("ANTHROPIC_API_KEY")
     engines = []
     if OLLAMA_URL:
-        engines.append({"id": "ollama", "label": f"Local — {OLLAMA_MODEL}"})
+        for m in OLLAMA_MODEL_CHOICES:
+            engines.append({"id": f"ollama:{m}", "label": f"Local — {m}",
+                            "engine": "ollama", "model": m})
     if api_key:
         cmodel = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6")
-        engines.append({"id": "claude", "label": f"Claude — {cmodel}"})
-    default = "ollama" if OLLAMA_URL else ("claude" if api_key else "fallback")
+        engines.append({"id": "claude", "label": f"Claude — {cmodel}",
+                        "engine": "claude", "model": cmodel})
+    if OLLAMA_URL and OLLAMA_MODEL_CHOICES:
+        default = f"ollama:{OLLAMA_DEFAULT_MODEL}"
+    elif api_key:
+        default = "claude"
+    else:
+        default = "fallback"
     return {"engines": engines, "default": default}
 
 
@@ -411,10 +429,11 @@ async def explain(req: ExplainRequest):
         )
 
     if engine == "ollama" and OLLAMA_URL:
+        omodel = req.model if req.model in OLLAMA_MODEL_CHOICES else OLLAMA_DEFAULT_MODEL
         return StreamingResponse(
-            _ollama_stream(user_msg),
+            _ollama_stream(user_msg, omodel),
             media_type="text/plain",
-            headers=_source_headers(f"Ollama ({OLLAMA_MODEL})"),
+            headers=_source_headers(f"Ollama ({omodel})"),
         )
 
     return StreamingResponse(

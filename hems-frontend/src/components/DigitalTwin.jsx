@@ -205,6 +205,7 @@ export default function DigitalTwin() {
   }
 
   async function streamExplanation(data, engineId = engine) {
+    const sel = engines.find((e) => e.id === engineId) || {};
     setExplaining(true);
     try {
       const r = await fetch(`${BACKEND_URL}/explain`, {
@@ -223,7 +224,8 @@ export default function DigitalTwin() {
           n_days: data.n_days,
           start_date: data.start_date,
           ...(data.habit || {}),
-          engine: engineId,
+          engine: sel.engine || "",
+          model: sel.model || "",
         }),
       });
       setExplainSource(r.headers.get("X-Explain-Source") || "");

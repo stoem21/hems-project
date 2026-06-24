@@ -16,7 +16,8 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-6}
       OLLAMA_URL: http://ollama:11434
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:9b}
+      # Local models offered in the selector (first = default). Comma-separated.
+      OLLAMA_MODEL_CHOICES: ${OLLAMA_MODEL_CHOICES:-qwen2.5:7b,qwen3.5:9b}
     depends_on:
       mlflow:
         condition: service_healthy
@@ -86,7 +87,12 @@ services:
         condition: service_healthy
     environment:
       OLLAMA_HOST: ollama:11434
-    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-qwen3.5:9b}"]
+      OLLAMA_MODEL_CHOICES: ${OLLAMA_MODEL_CHOICES:-qwen2.5:7b,qwen3.5:9b}
+    # Pull every model offered in the selector (idempotent — already-present = no-op).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'for m in $$(echo "$$OLLAMA_MODEL_CHOICES" | tr "," " "); do echo "pulling $$m"; ollama pull "$$m"; done'
     restart: "no"
 
 volumes:
