@@ -14,6 +14,7 @@ services:
       MLFLOW_TRACKING_URI: http://mlflow:5001
       # /explain backends — Claude wins if its key is set, else the local Ollama model
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-6}
       OLLAMA_URL: http://ollama:11434
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
     depends_on:
