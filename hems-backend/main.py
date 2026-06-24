@@ -371,7 +371,7 @@ async def explain(req: ExplainRequest):
                 client = anthropic.Anthropic(api_key=api_key)
                 with client.messages.stream(
                     model=model,
-                    max_tokens=400,
+                    max_tokens=800,
                     system=EXPLAIN_SYSTEM,
                     messages=[{"role": "user", "content": user_msg}],
                 ) as stream:

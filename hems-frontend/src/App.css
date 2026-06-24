@@ -198,6 +198,50 @@ button.ghost {
   min-height: 60px;
 }
 
+/* Rendered markdown explanation (Claude returns headings/bold/blockquotes). */
+.explain-md {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 2px 18px;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: var(--text);
+  min-height: 60px;
+}
+.explain-md h1, .explain-md h2, .explain-md h3, .explain-md h4 {
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 16px 0 6px;
+}
+.explain-md h1 { font-size: 1.05rem; }
+.explain-md h2 { font-size: 1.0rem; }
+.explain-md h3, .explain-md h4 { font-size: 0.92rem; }
+.explain-md p { margin: 9px 0; }
+.explain-md ul, .explain-md ol { margin: 9px 0; padding-left: 20px; }
+.explain-md li { margin: 3px 0; }
+.explain-md strong { font-weight: 700; }
+.explain-md blockquote {
+  margin: 12px 0;
+  padding: 6px 14px;
+  border-left: 3px solid var(--interval);
+  background: rgba(0, 0, 0, 0.03);
+  border-radius: 4px;
+}
+.explain-md blockquote p { margin: 4px 0; }
+.explain-md code {
+  background: rgba(0, 0, 0, 0.06);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+}
+.explain-md table { border-collapse: collapse; margin: 10px 0; font-size: 0.85rem; }
+.explain-md th, .explain-md td { border: 1px solid var(--border); padding: 4px 9px; text-align: left; }
+.explain-md th { background: rgba(0, 0, 0, 0.04); font-weight: 700; }
+.explain-md > :first-child { margin-top: 8px; }
+.explain-md > :last-child { margin-bottom: 8px; }
+
 .explain-source {
   margin-left: 10px;
   padding: 2px 8px;

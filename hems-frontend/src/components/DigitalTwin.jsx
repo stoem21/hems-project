@@ -13,6 +13,8 @@ import {
   ReferenceLine,
   ReferenceArea,
 } from "recharts";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { BACKEND_URL } from "../config";
 import { useBackendHealth } from "../hooks/useBackendHealth";
 import {
@@ -587,7 +589,11 @@ export default function DigitalTwin() {
                 </span>
               </div>
             ) : (
-              <pre className="explain-pre">{explanation || '…'}</pre>
+              <div className="explain-md">
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  {explanation || '…'}
+                </ReactMarkdown>
+              </div>
             )}
           </div>
         </>
