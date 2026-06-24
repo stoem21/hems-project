@@ -254,6 +254,33 @@ button.ghost {
   vertical-align: middle;
 }
 
+.explain-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.explain-head h3 { margin: 0; }
+.explain-engine {
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.explain-engine select {
+  font-size: 0.8rem;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+.explain-engine select:disabled { opacity: 0.6; cursor: default; }
+
 .explain-loading {
   display: flex;
   align-items: center;

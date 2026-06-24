@@ -117,6 +117,8 @@ export default function DigitalTwin() {
   const [explanation, setExplanation] = useState("");
   const [explainSource, setExplainSource] = useState("");
   const [explaining, setExplaining] = useState(false);
+  const [engine, setEngine] = useState("");
+  const [engines, setEngines] = useState([]);
 
   // Fetch the available date range whenever the household changes.
   useEffect(() => {
@@ -132,6 +134,18 @@ export default function DigitalTwin() {
       cancelled = true;
     };
   }, [household, online]);
+
+  // Load the available explanation engines once; default to the local model.
+  useEffect(() => {
+    if (!online) return;
+    fetch(`${BACKEND_URL}/models`)
+      .then((r) => r.json())
+      .then((d) => {
+        setEngines(d.engines || []);
+        setEngine((cur) => cur || d.default || "");
+      })
+      .catch(() => {});
+  }, [online]);
 
   const hhBadge = householdBadge(household);
   const dtBadge = periodBadge(startDate);
@@ -190,7 +204,7 @@ export default function DigitalTwin() {
     }
   }
 
-  async function streamExplanation(data) {
+  async function streamExplanation(data, engineId = engine) {
     setExplaining(true);
     try {
       const r = await fetch(`${BACKEND_URL}/explain`, {
@@ -209,6 +223,7 @@ export default function DigitalTwin() {
           n_days: data.n_days,
           start_date: data.start_date,
           ...(data.habit || {}),
+          engine: engineId,
         }),
       });
       setExplainSource(r.headers.get("X-Explain-Source") || "");
@@ -574,12 +589,34 @@ export default function DigitalTwin() {
           </div>
 
           <div className="card">
-            <h3>
-              Explanation
-              {explainSource && (
-                <span className="explain-source">{explainSource}</span>
+            <div className="explain-head">
+              <h3>
+                Explanation
+                {explainSource && (
+                  <span className="explain-source">{explainSource}</span>
+                )}
+              </h3>
+              {engines.length > 0 && (
+                <label className="explain-engine">
+                  Model:{" "}
+                  <select
+                    value={engine}
+                    disabled={explaining}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setEngine(v);
+                      if (result) streamExplanation(result, v);
+                    }}
+                  >
+                    {engines.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               )}
-            </h3>
+            </div>
             {explaining && !explanation ? (
               <div className="explain-loading">
                 <span className="spinner" />
