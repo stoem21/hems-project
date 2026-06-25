@@ -75,7 +75,7 @@ docker compose down
 | Service | URL |
 |---------|-----|
 | Dashboard + API | http://localhost:8000 |
-| MLflow tracking UI | http://localhost:5000 |
+| MLflow tracking UI | http://localhost:5001 |
 | Ollama (local LLM for `/explain`) | http://localhost:11434 |
 
 The dataset is mounted as a read-only volume — it is never baked into the image.
@@ -259,7 +259,7 @@ python train.py \
 python register_existing_checkpoints.py
 
 # Browse the registry
-mlflow ui --backend-store-uri mlruns/   # http://localhost:5000
+mlflow ui --backend-store-uri mlruns/   # http://localhost:5001
 ```
 
 The backend loads checkpoints from the registry when `MLFLOW_TRACKING_URI` is set,
