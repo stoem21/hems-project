@@ -341,3 +341,9 @@ cloudflared tunnel run hems-twin
 - **Dataset is loaded once:** `get_df()` in `main.py` caches the 962 MB CSV in memory on first call. `/health` and `/household-range` are importable without the ML stack — torch/tianshou are deferred inside `/simulate`.
 - **Policy cache:** `agent_loader._policy_cache` stores loaded policies by `agent-seed` key, so repeated simulations with the same agent don't reload the checkpoint.
 - **MLflow naming:** model names use the agent prefix (`I/N/V/R`) not the style string to avoid collision between N-\* and V-\* (both use point style but are distinct agents).
+
+---
+
+## Development
+
+This project was developed with the assistance of [Claude Code](https://claude.com/claude-code) (Anthropic), an AI coding assistant. Claude Code was used throughout the development process — from scaffolding the FastAPI backend and React frontend, to wiring up the Docker Compose stack, CI pipeline, and AI-generated explanation feature.
