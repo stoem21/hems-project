@@ -1,7 +1,6 @@
 """agent_loader.py — Tianshou v1.2.0 checkpoint loading + inference.
 
-Written by reading hems_env.py, model_info.txt, train_interval.py and
-test_samp_interval.py. main.py only ever touches the three public helpers
+Written by reading hems-backend/hems_env.py and model_info.txt. main.py only ever touches the three public helpers
 below, so it never needs to import torch / tianshou directly:
 
     build_sim_env(df, agent, customer_id, error_type, error_pct, episode_len_steps)
